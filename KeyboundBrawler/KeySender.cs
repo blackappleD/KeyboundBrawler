@@ -88,7 +88,71 @@ public static class KeySender
         PostMessageW(Window, WmChar, c, 1);
     }
 
-    public static void Enter() => Key(VkReturn, 0x1C);
+    // The minigame opens its input box through the game's own keybind handling, which reads real
+    // keyboard input; a posted WM_KEYDOWN Enter is not seen there, so the box stayed shut until the
+    // user pressed any real key. When the game window is in front, send Enter as real input instead;
+    // otherwise fall back to posting it (works once the box is open, and while unfocused).
+    public static void Enter()
+    {
+        if (!IsGameForeground())
+        {
+            Key(VkReturn, 0x1C);
+            return;
+        }
+        GameInput.MarkActive();
+        SuppressIme();
+        var inputs = new[]
+        {
+            KeyInput(VkReturn, 0x1C, 0),
+            KeyInput(VkReturn, 0x1C, KeyEventFKeyUp),
+        };
+        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
+            Key(VkReturn, 0x1C);
+    }
+
+    private static bool IsGameForeground()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        GetWindowThreadProcessId(fg, out var pid);
+        return pid == (uint)Environment.ProcessId;
+    }
+
+    private static Input KeyInput(int vk, int scanCode, uint flags) => new()
+    {
+        Type = InputKeyboard,
+        Ki = new KeybdInput { Vk = (ushort)vk, Scan = (ushort)scanCode, Flags = flags },
+    };
+
+    private const uint InputKeyboard = 1;
+    private const uint KeyEventFKeyUp = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeybdInput
+    {
+        public ushort Vk;
+        public ushort Scan;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    // INPUT: the union is sized by MOUSEINPUT, so pad it to that size.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct Input
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public KeybdInput Ki;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, Input[] inputs, int size);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
 
     // The minigame box ignores a bare Backspace key press; it deletes on the backspace character.
     // Sending both may delete twice, which is harmless because we only clear whole words.
