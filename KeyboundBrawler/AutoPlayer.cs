@@ -111,6 +111,7 @@ public sealed class AutoPlayer : IDisposable
     private void OnUpdate(IFramework framework)
     {
         if (!Enabled) return;
+        KeySender.ReleaseShiftIfBackground();
 
         var cfg = plugin.Config;
         var addons = cfg.GameAddons.Append(WordAddon).Distinct();
@@ -140,6 +141,8 @@ public sealed class AutoPlayer : IDisposable
         // Never send a key while chat or any other text box has focus, or a phrase could land in chat.
         if (!GameInput.SafeToType())
         {
+            // The player is typing in chat or similar: do not leave Shift down under them.
+            KeySender.ReleaseShift();
             mismatchSince = null;
             Status = Loc.T("Paused: another text box has focus");
             return;

@@ -58,6 +58,7 @@ public static class KeySender
     // Reopens the IME if SuppressIme closed it.
     public static void RestoreIme()
     {
+        ReleaseShift();
         if (!imeClosedByUs) return;
         imeClosedByUs = false;
         var hWnd = Window;
@@ -85,6 +86,7 @@ public static class KeySender
     {
         GameInput.MarkActive();
         SuppressIme();
+        HoldShift();
         PostMessageW(Window, WmChar, c, 1);
     }
 
@@ -101,6 +103,7 @@ public static class KeySender
         }
         GameInput.MarkActive();
         SuppressIme();
+        HoldShift();
         var inputs = new[]
         {
             KeyInput(VkReturn, 0x1C, 0),
@@ -108,6 +111,40 @@ public static class KeySender
         };
         if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
             Key(VkReturn, 0x1C);
+    }
+
+    // On the CN client the posted characters only reach the minigame box while Shift is down (the
+    // user found that holding Shift makes auto-play work; a single press only helped for a while).
+    // So hold Shift as real input while we type with the game in front, and let go as soon as the
+    // game loses focus, another text box (chat) takes over, or the match / auto-play ends.
+    private const int VkShift = 0x10;
+    private static bool shiftHeld;
+
+    public static void HoldShift()
+    {
+        if (shiftHeld) return;
+        if (!IsGameForeground()) return;
+        var inputs = new[] { KeyInput(VkShift, 0x2A, 0) };
+        if (SendInput(1, inputs, Marshal.SizeOf<Input>()) == 1)
+        {
+            shiftHeld = true;
+            Plugin.Log.Info("[auto] Holding Shift while typing");
+        }
+    }
+
+    public static void ReleaseShift()
+    {
+        if (!shiftHeld) return;
+        shiftHeld = false;
+        var inputs = new[] { KeyInput(VkShift, 0x2A, KeyEventFKeyUp) };
+        SendInput(1, inputs, Marshal.SizeOf<Input>());
+        Plugin.Log.Info("[auto] Released Shift");
+    }
+
+    // Called every frame: never leave Shift down for another window.
+    public static void ReleaseShiftIfBackground()
+    {
+        if (shiftHeld && !IsGameForeground()) ReleaseShift();
     }
 
     private static bool IsGameForeground()
@@ -166,6 +203,7 @@ public static class KeySender
     {
         GameInput.MarkActive();
         SuppressIme();
+        HoldShift();
         PostMessageW(Window, WmKeyDown, vk, 1 | scanCode << 16);
         PostMessageW(Window, WmKeyUp, vk, unchecked((int)0xC0000001) | scanCode << 16);
     }
