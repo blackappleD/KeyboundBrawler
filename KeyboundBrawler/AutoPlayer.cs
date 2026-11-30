@@ -110,6 +110,8 @@ public sealed class AutoPlayer : IDisposable
 
     private void OnUpdate(IFramework framework)
     {
+        // Posted key-ups go out a few frames after their key-down, even after auto-play stops.
+        KeySender.Pump();
         if (!Enabled) return;
         KeySender.ReleaseShiftIfBackground();
 

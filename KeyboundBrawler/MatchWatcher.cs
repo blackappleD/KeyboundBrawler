@@ -5,10 +5,13 @@ using Dalamud.Plugin.Services;
 namespace KeyboundBrawler;
 
 // Spots a Keybound Brawler match by its "[Enter]: Submit Text" hint, since chat and commands are blocked while playing.
+// The hint is localised (CN: "[Enter]：发送已输入的文字"), so the play guide addon showing an [Enter] hint counts too.
 // During each match it dumps the visible UI a few times and remembers which addon the minigame uses.
 public sealed class MatchWatcher : IDisposable
 {
-    private const string MatchHint = "Submit Text";
+    private static readonly string[] MatchHints = ["Submit Text", "发送已输入的文字"];
+    private const string PlayGuideAddon = "KTGPlayGuide";
+    private const string EnterHint = "[Enter]";
     // One dump every few seconds for the whole match, so boss phases are covered; capped to keep the folder small.
     private const double DumpEverySeconds = 5;
     private const int MaxDumpsPerMatch = 80;
@@ -85,5 +88,9 @@ public sealed class MatchWatcher : IDisposable
     private static string? FindMatchAddon() =>
         UiScanner.VisibleAddons()
             .Distinct()
-            .FirstOrDefault(name => UiScanner.Texts(name).Any(t => t.Text.Contains(MatchHint, StringComparison.OrdinalIgnoreCase)));
+            .FirstOrDefault(name => UiScanner.Texts(name).Any(t => IsMatchHint(name, t.Text)));
+
+    private static bool IsMatchHint(string addon, string text) =>
+        MatchHints.Any(h => text.Contains(h, StringComparison.OrdinalIgnoreCase)) ||
+        (addon == PlayGuideAddon && text.Contains(EnterHint, StringComparison.OrdinalIgnoreCase));
 }

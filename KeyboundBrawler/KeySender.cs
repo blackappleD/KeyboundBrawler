@@ -1,10 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace KeyboundBrawler;
 
-// Posts keyboard messages to the game window, so it works even when the window is not focused.
+// Posts keyboard messages to the game window, so it works even when the window is not focused or minimized.
 public static class KeySender
 {
     private const uint WmKeyDown = 0x0100;
@@ -90,49 +91,111 @@ public static class KeySender
         PostMessageW(Window, WmChar, c, 1);
     }
 
-    // The minigame opens its input box through the game's own keybind handling, which reads real
-    // keyboard input; a posted WM_KEYDOWN Enter is not seen there, so the box stayed shut until the
-    // user pressed any real key. When the game window is in front, send Enter as real input instead;
-    // otherwise fall back to posting it (works once the box is open, and while unfocused).
+    // The minigame opens its input box through the game's own keybind handling. A WM_KEYDOWN and
+    // WM_KEYUP posted back to back land in the same frame, and the keybind never sees the press, so
+    // the box stayed shut until the user pressed a real key. When the game window is in front, send
+    // Enter as real input. Otherwise (behind other windows or minimized) post the key-down now and
+    // the key-up a couple of frames later, the way a real key press arrives.
     public static void Enter()
     {
-        if (!IsGameForeground())
-        {
-            Key(VkReturn, 0x1C);
-            return;
-        }
         GameInput.MarkActive();
         SuppressIme();
         HoldShift();
+        if (!IsGameForeground())
+        {
+            PostKeyDown(VkReturn, 0x1C);
+            ReleaseLater(VkReturn, 0x1C);
+            return;
+        }
         var inputs = new[]
         {
             KeyInput(VkReturn, 0x1C, 0),
             KeyInput(VkReturn, 0x1C, KeyEventFKeyUp),
         };
         if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
-            Key(VkReturn, 0x1C);
-    }
-
-    // On the CN client the posted characters only reach the minigame box while Shift is down (the
-    // user found that holding Shift makes auto-play work; a single press only helped for a while).
-    // So hold Shift as real input while we type with the game in front, and let go as soon as the
-    // game loses focus, another text box (chat) takes over, or the match / auto-play ends.
-    private const int VkShift = 0x10;
-    private static bool shiftHeld;
-
-    public static void HoldShift()
-    {
-        if (shiftHeld) return;
-        if (!IsGameForeground()) return;
-        var inputs = new[] { KeyInput(VkShift, 0x2A, 0) };
-        if (SendInput(1, inputs, Marshal.SizeOf<Input>()) == 1)
         {
-            shiftHeld = true;
-            Plugin.Log.Info("[auto] Holding Shift while typing");
+            PostKeyDown(VkReturn, 0x1C);
+            ReleaseLater(VkReturn, 0x1C);
         }
     }
 
+    // Posted key-ups waiting for their frame: (virtual key, scan code, frame it may go out on).
+    private const int KeyUpFrames = 2;
+    private const int KeyUpMinMs = 30;
+    private static readonly List<(int Vk, int Scan, long Frame, DateTime At)> pendingKeyUps = [];
+    private static long frame;
+
+    private static void ReleaseLater(int vk, int scanCode) =>
+        pendingKeyUps.Add((vk, scanCode, frame + KeyUpFrames, DateTime.UtcNow.AddMilliseconds(KeyUpMinMs)));
+
+    // Called every frame, auto-play on or off: sends the key-ups that are due.
+    public static void Pump()
+    {
+        frame++;
+        if (pendingKeyUps.Count == 0) return;
+        var now = DateTime.UtcNow;
+        for (var i = pendingKeyUps.Count - 1; i >= 0; i--)
+        {
+            var (vk, scan, due, at) = pendingKeyUps[i];
+            if (frame < due || now < at) continue;
+            PostKeyUp(vk, scan);
+            pendingKeyUps.RemoveAt(i);
+        }
+    }
+
+    private static void PostKeyDown(int vk, int scanCode) =>
+        PostMessageW(Window, WmKeyDown, vk, 1 | scanCode << 16);
+
+    private static void PostKeyUp(int vk, int scanCode) =>
+        PostMessageW(Window, WmKeyUp, vk, unchecked((int)0xC0000001) | scanCode << 16);
+
+    // On the CN client the posted characters only reach the minigame box while Shift is down (the
+    // user found that holding Shift makes auto-play work; a single press only helped for a while).
+    // With the game in front, hold Shift as real input. Real input only ever reaches the window in
+    // front, so with the game in the background or minimized, post a Shift key-down to the game
+    // window instead; that only touches the game and leaves the other app's keyboard alone.
+    // Both are let go when another text box (chat) takes over or the match / auto-play ends.
+    private const int VkShift = 0x10;
+    private static bool shiftHeld;
+    private static bool shiftPosted;
+
+    public static void HoldShift()
+    {
+        if (IsGameForeground())
+        {
+            if (shiftPosted)
+            {
+                PostKeyUp(VkShift, 0x2A);
+                shiftPosted = false;
+            }
+            if (shiftHeld) return;
+            var inputs = new[] { KeyInput(VkShift, 0x2A, 0) };
+            if (SendInput(1, inputs, Marshal.SizeOf<Input>()) == 1)
+            {
+                shiftHeld = true;
+                Plugin.Log.Info("[auto] Holding Shift while typing");
+            }
+            return;
+        }
+
+        // In the background: never leave the real Shift down for the app in front.
+        ReleaseRealShift();
+        if (shiftPosted) return;
+        PostKeyDown(VkShift, 0x2A);
+        shiftPosted = true;
+        Plugin.Log.Info("[auto] Game in the background: holding Shift in the game window while typing");
+    }
+
     public static void ReleaseShift()
+    {
+        ReleaseRealShift();
+        if (!shiftPosted) return;
+        shiftPosted = false;
+        PostKeyUp(VkShift, 0x2A);
+        Plugin.Log.Info("[auto] Released Shift in the game window");
+    }
+
+    private static void ReleaseRealShift()
     {
         if (!shiftHeld) return;
         shiftHeld = false;
@@ -141,10 +204,10 @@ public static class KeySender
         Plugin.Log.Info("[auto] Released Shift");
     }
 
-    // Called every frame: never leave Shift down for another window.
+    // Called every frame: never leave the real Shift down for another window.
     public static void ReleaseShiftIfBackground()
     {
-        if (shiftHeld && !IsGameForeground()) ReleaseShift();
+        if (shiftHeld && !IsGameForeground()) ReleaseRealShift();
     }
 
     private static bool IsGameForeground()
@@ -204,7 +267,7 @@ public static class KeySender
         GameInput.MarkActive();
         SuppressIme();
         HoldShift();
-        PostMessageW(Window, WmKeyDown, vk, 1 | scanCode << 16);
-        PostMessageW(Window, WmKeyUp, vk, unchecked((int)0xC0000001) | scanCode << 16);
+        PostKeyDown(vk, scanCode);
+        PostKeyUp(vk, scanCode);
     }
 }
